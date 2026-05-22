@@ -16,7 +16,13 @@ public sealed class AccountProfile
     public string? SteamAccountName { get; set; }
     public string? SteamPersonaName { get; set; }
     public string? SteamCharacterName { get; set; }
+    public string? LegacyUsername { get; set; }
 
-    public string ProviderLabel => Provider == AccountProvider.Steam ? "Steam" : "Jagex";
+    public string ProviderLabel => Provider switch
+    {
+        AccountProvider.Steam => "Steam",
+        AccountProvider.Legacy => "Legacy",
+        _ => "Jagex"
+    };
     public string ListDisplayName => $"{DisplayName} [{ProviderLabel}]";
 }

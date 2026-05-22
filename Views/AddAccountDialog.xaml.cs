@@ -26,6 +26,13 @@ public partial class AddAccountDialog : Window
         Close();
     }
 
+    private void OnLegacy(object sender, RoutedEventArgs e)
+    {
+        SelectedProvider = AccountProvider.Legacy;
+        DialogResult = true;
+        Close();
+    }
+
     private void OnCancel(object sender, RoutedEventArgs e)
     {
         DialogResult = false;

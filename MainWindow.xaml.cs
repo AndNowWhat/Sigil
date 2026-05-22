@@ -26,6 +26,7 @@ namespace Sigil
         private readonly SteamAccountService _steamAccountService = new();
         private readonly SteamLaunchService _steamLaunchService;
         private readonly ProxInjectService _proxInjectService = new();
+        private readonly LegacyLaunchService _legacyLaunchService = new();
         private readonly CharacterCreationQueueService _creationQueue;
 
         private AccountProfile? _selectedAccount;
@@ -120,7 +121,9 @@ namespace Sigil
                 ? "0 / 20"
                 : _selectedAccount.Provider == AccountProvider.Steam
                     ? "Steam profile"
-                    : $"{_selectedAccount.GameAccounts.Count} / 20";
+                    : _selectedAccount.Provider == AccountProvider.Legacy
+                        ? "Legacy account"
+                        : $"{_selectedAccount.GameAccounts.Count} / 20";
 
         public bool CanCreateCharacter =>
             _selectedAccount?.Provider == AccountProvider.Jagex && _selectedAccount.GameAccounts.Count < 20;
@@ -138,7 +141,7 @@ namespace Sigil
             _selectedAccount?.Provider == AccountProvider.Steam;
 
         public bool IsJagexAccountSelected =>
-            _selectedAccount?.Provider != AccountProvider.Steam;
+            _selectedAccount?.Provider == AccountProvider.Jagex;
 
         public string QueueStatusText
         {
@@ -188,6 +191,12 @@ namespace Sigil
             if (addDialog.SelectedProvider == AccountProvider.Steam)
             {
                 await AddSteamAccountAsync();
+                return;
+            }
+
+            if (addDialog.SelectedProvider == AccountProvider.Legacy)
+            {
+                AddLegacyAccount();
                 return;
             }
 
@@ -325,6 +334,36 @@ namespace Sigil
             }
         }
 
+        private void AddLegacyAccount()
+        {
+            var dialog = new Sigil.Views.LegacyAccountDialog { Owner = this };
+            if (dialog.ShowDialog() != true)
+            {
+                StatusText = "Canceled";
+                return;
+            }
+
+            var username = dialog.Username!;
+            var password = dialog.Password!;
+            var displayName = string.IsNullOrWhiteSpace(dialog.DisplayName) ? username : dialog.DisplayName;
+            var accountId = $"legacy:{Guid.NewGuid():N}";
+
+            CredentialManager.WriteSecret($"sigil:legacy:{accountId}", password);
+
+            var profile = new AccountProfile
+            {
+                AccountId = accountId,
+                Provider = AccountProvider.Legacy,
+                DisplayName = displayName,
+                LegacyUsername = username
+            };
+
+            Accounts.Add(profile);
+            _ = _accountStore.SaveAsync(Accounts);
+            SelectedAccount = profile;
+            StatusText = "Legacy account added";
+        }
+
         private async void OnRemoveAccount(object sender, RoutedEventArgs e)
         {
             if (SelectedAccount == null) return;
@@ -339,7 +378,11 @@ namespace Sigil
             Accounts.Remove(SelectedAccount);
             SelectedAccount = Accounts.FirstOrDefault();
             await _accountStore.SaveAsync(Accounts);
-            if (!accountId.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+            if (accountId.StartsWith("legacy:", StringComparison.OrdinalIgnoreCase))
+            {
+                CredentialManager.DeleteSecret($"sigil:legacy:{accountId}");
+            }
+            else if (!accountId.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
             {
                 await _tokenService.DeleteAsync(accountId);
             }
@@ -407,6 +450,16 @@ namespace Sigil
                     SelectedAccount.LastUsedAt = DateTimeOffset.UtcNow;
                     await _accountStore.SaveAsync(Accounts);
                     await _steamLaunchService.LaunchAsync(Settings, SelectedAccount, SelectedAccount.Proxy,
+                        msg => Dispatcher.Invoke(() => AppendLog(msg)));
+                    StatusText = "Game launched";
+                    return;
+                }
+
+                if (SelectedAccount.Provider == AccountProvider.Legacy)
+                {
+                    SelectedAccount.LastUsedAt = DateTimeOffset.UtcNow;
+                    await _accountStore.SaveAsync(Accounts);
+                    await _legacyLaunchService.LaunchAsync(Settings, SelectedAccount, SelectedAccount.Proxy,
                         msg => Dispatcher.Invoke(() => AppendLog(msg)));
                     StatusText = "Game launched";
                     return;
@@ -592,6 +645,12 @@ namespace Sigil
                 return;
             }
 
+            if (SelectedAccount.Provider == AccountProvider.Legacy)
+            {
+                StatusText = $"Ready to launch — will type credentials after {Settings.LegacyLoginDelaySeconds}s delay";
+                return;
+            }
+
             if (SelectedAccount.Provider == AccountProvider.Steam)
             {
                 try
@@ -666,6 +725,10 @@ namespace Sigil
                         DisplayName = SelectedAccount.SteamCharacterName
                     });
                 }
+            }
+            else if (SelectedAccount.Provider == AccountProvider.Legacy)
+            {
+                // Legacy accounts have no Jagex character list
             }
             else
             {

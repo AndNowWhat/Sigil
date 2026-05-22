@@ -3,5 +3,6 @@ namespace Sigil.Models;
 public enum AccountProvider
 {
     Jagex,
-    Steam
+    Steam,
+    Legacy
 }

@@ -16,6 +16,9 @@ public sealed class AppSettings
     // Minutes to wait between batches
     public int CharacterCreationBatchWindowMinutes { get; set; } = 7;
 
+    // Seconds to wait after launching before typing legacy credentials
+    public int LegacyLoginDelaySeconds { get; set; } = 10;
+
     public string OAuthOrigin { get; set; } = "https://account.jagex.com";
     public string OAuthRedirectUri { get; set; } = "https://secure.runescape.com/m=weblogin/launcher-redirect";
     public string OAuthClientId { get; set; } = "com_jagex_auth_desktop_launcher";
