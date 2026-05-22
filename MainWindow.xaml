@@ -400,6 +400,24 @@
                                        VerticalAlignment="Center" Margin="8,0,0,0"/>
                         </Grid>
 
+                        <!-- Legacy login delay -->
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="80"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Legacy login delay"
+                                       FontSize="12" Foreground="{StaticResource TextSecondary}"
+                                       VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBox Grid.Column="1"
+                                     Text="{Binding Settings.LegacyLoginDelaySeconds, UpdateSourceTrigger=PropertyChanged}"
+                                     Style="{StaticResource ModernTextBox}"/>
+                            <TextBlock Grid.Column="2" Text="seconds"
+                                       FontSize="12" Foreground="{StaticResource TextSecondary}"
+                                       VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        </Grid>
+
                         <!-- ProxInject -->
                         <TextBlock Text="Game Proxy (ProxInject)"
                                    FontSize="12"
