@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Linq;
 using System.Threading;
@@ -205,10 +206,11 @@ namespace Sigil
 
         private async Task AddJagexAccountAsync()
         {
+            AuthWindow? authWindow = null;
             try
             {
                 StatusText = "Opening browser for login...";
-                var authWindow = new AuthWindow(_authService, Settings, null, SelectedAccount?.Proxy)
+                authWindow = new AuthWindow(_authService, Settings, null, SelectedAccount?.Proxy)
                 {
                     Owner = this
                 };
@@ -247,18 +249,57 @@ namespace Sigil
                 await _tokenService.SaveAsync(profile.AccountId, token);
                 SelectedAccount = profile;
 
-                StatusText = token.RuneScapeSessionToken != null
-                    ? "Account added (RS session token captured)"
-                    : "Account added (RS session token NOT captured — character creation unavailable)";
+                if (token.RuneScapeSessionToken != null)
+                {
+                    StatusText = "Account added (RS session token captured)";
+                }
+                else
+                {
+                    var diagPath = WriteLoginDiagnostics(authWindow);
+                    StatusText = "Account added (RS session token NOT captured — character creation unavailable)";
+                    MessageBox.Show(
+                        "The account was added, but the RuneScape session token was NOT captured, " +
+                        "so character creation will not work yet.\n\n" +
+                        (diagPath != null
+                            ? $"A diagnostic log of the login was saved to:\n{diagPath}\n\nShare this file to diagnose why the cookie is missing."
+                            : "No diagnostic log could be written."),
+                        "Sigil");
+                }
             }
             catch (OperationCanceledException)
             {
+                WriteLoginDiagnostics(authWindow);
                 StatusText = "Canceled";
             }
             catch (Exception ex)
             {
+                WriteLoginDiagnostics(authWindow);
                 StatusText = $"Failed: {ex.Message}";
                 MessageBox.Show(ex.Message, "Sigil");
+            }
+        }
+
+        // Persists the AuthWindow's cookie-extraction debug log to a timestamped file under
+        // the app data folder so login/cookie-capture failures can be diagnosed after the fact.
+        private static string? WriteLoginDiagnostics(AuthWindow? authWindow)
+        {
+            var log = authWindow?.CookieDebugLog;
+            if (string.IsNullOrWhiteSpace(log))
+            {
+                return null;
+            }
+
+            try
+            {
+                var path = Path.Combine(
+                    AppPaths.AppDataRoot,
+                    $"login-debug-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.log");
+                File.WriteAllText(path, log);
+                return path;
+            }
+            catch
+            {
+                return null;
             }
         }
 

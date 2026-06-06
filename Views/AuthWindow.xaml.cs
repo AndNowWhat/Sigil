@@ -389,91 +389,65 @@ public partial class AuthWindow : Window
 
     public string? CookieDebugLog { get; private set; }
 
+    private const string RuneScapeSessionCookieName = "runescape-accounts__session-token";
+
+    // The RS session cookie is minted by an SSO redirect chain (account.runescape.com →
+    // account.jagex.com authorize → back) that lands a moment after we navigate, so we poll
+    // for it instead of checking once. The timeout is generous because the chain can be slow
+    // over a proxy; polling returns the instant the cookie appears.
+    private static readonly TimeSpan CookiePollInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan CookiePollTimeout = TimeSpan.FromSeconds(30);
+
     private async Task TryExtractRuneScapeSessionCookieAsync(OAuthToken token)
     {
-        const string cookieName = "runescape-accounts__session-token";
-
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine("=== RuneScape Cookie Extraction Debug ===");
+        sb.AppendLine("=== RuneScape Cookie Extraction ===");
         sb.AppendLine($"Time: {DateTimeOffset.UtcNow:u}");
-        sb.AppendLine();
 
         try
         {
-            // Dump cookies across all relevant domains before navigation
-            string[] probeUrls =
+            // Clear any leftover RS session cookie from a previous login on this shared WebView2
+            // profile, so we only ever capture the cookie minted by THIS account's SSO — never a
+            // stale one belonging to a different account.
+            var stale = await GetRuneScapeSessionCookieAsync();
+            if (stale != null)
             {
-                "https://account.runescape.com",
-                "https://secure.runescape.com",
-                "https://runescape.com",
-                "https://account.jagex.com",
-            };
-
-            sb.AppendLine("--- Cookies BEFORE navigation ---");
-            foreach (var url in probeUrls)
-            {
-                var allCookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync(url);
-                sb.AppendLine($"[{url}] ({allCookies.Count} cookie(s))");
-                foreach (var c in allCookies)
-                    sb.AppendLine($"  {c.Name}={TruncateValue(c.Value)}  domain={c.Domain}  path={c.Path}  httpOnly={c.IsHttpOnly}  secure={c.IsSecure}");
+                Browser.CoreWebView2.CookieManager.DeleteCookie(stale);
+                sb.AppendLine("Cleared a pre-existing RS session cookie before navigating.");
             }
-            sb.AppendLine();
 
-            // Check if the target cookie is already present
-            var rsCookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync("https://account.runescape.com");
-            var match = FindCookie(rsCookies, cookieName);
+            // Navigating to the game page triggers the RuneScape-website SSO using the Jagex
+            // session we just established, which mints a fresh RS session cookie.
+            var redirectChain = new List<string>();
+            void OnNavStarting(object? s, CoreWebView2NavigationStartingEventArgs e) => redirectChain.Add(e.Uri);
+            Browser.CoreWebView2.NavigationStarting += OnNavStarting;
 
-            if (match != null)
+            CoreWebView2Cookie? match;
+            try
             {
-                sb.AppendLine($"✓ '{cookieName}' already present BEFORE navigation.");
-            }
-            else
-            {
-                sb.AppendLine($"✗ '{cookieName}' not present. Navigating to account.runescape.com/en-GB/game ...");
-
-                var navDone = new TaskCompletionSource<bool>();
-                string? finalUrl = null;
-
-                void OnNavCompleted(object? s, CoreWebView2NavigationCompletedEventArgs e)
-                {
-                    finalUrl = Browser.CoreWebView2?.Source;
-                    navDone.TrySetResult(e.IsSuccess);
-                }
-
-                Browser.CoreWebView2.NavigationCompleted += OnNavCompleted;
                 Browser.CoreWebView2.Navigate("https://account.runescape.com/en-GB/game");
-
-                var completed = await Task.WhenAny(navDone.Task, Task.Delay(TimeSpan.FromSeconds(12)));
-                Browser.CoreWebView2.NavigationCompleted -= OnNavCompleted;
-
-                bool navSuccess = completed == navDone.Task && navDone.Task.Result;
-                sb.AppendLine($"Navigation result: success={navSuccess}  finalUrl={finalUrl ?? "(unknown)"}");
-                sb.AppendLine();
-
-                // Dump cookies after navigation
-                sb.AppendLine("--- Cookies AFTER navigation ---");
-                foreach (var url in probeUrls)
-                {
-                    var allCookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync(url);
-                    sb.AppendLine($"[{url}] ({allCookies.Count} cookie(s))");
-                    foreach (var c in allCookies)
-                        sb.AppendLine($"  {c.Name}={TruncateValue(c.Value)}  domain={c.Domain}  path={c.Path}  httpOnly={c.IsHttpOnly}  secure={c.IsSecure}");
-                }
-                sb.AppendLine();
-
-                rsCookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync("https://account.runescape.com");
-                match = FindCookie(rsCookies, cookieName);
+                match = await PollForRuneScapeSessionCookieAsync(CookiePollTimeout);
+            }
+            finally
+            {
+                Browser.CoreWebView2.NavigationStarting -= OnNavStarting;
             }
 
             if (match != null)
             {
                 token.RuneScapeSessionToken = match.Value;
-                sb.AppendLine($"✓ SUCCESS: '{cookieName}' extracted (length={match.Value.Length}).");
+                sb.AppendLine($"SUCCESS: '{RuneScapeSessionCookieName}' captured (length={match.Value.Length}).");
                 _log?.Invoke("RuneScape session cookie extracted.");
             }
             else
             {
-                sb.AppendLine($"✗ FAILED: '{cookieName}' not found after navigation.");
+                // Capture the full state only on failure, so successful adds stay quiet.
+                sb.AppendLine($"FAILED: cookie not found after polling {CookiePollTimeout.TotalSeconds:0}s.");
+                sb.AppendLine($"Final URL: {Browser.CoreWebView2.Source}");
+                sb.AppendLine($"Redirect chain ({redirectChain.Count} hop(s)):");
+                foreach (var hop in redirectChain)
+                    sb.AppendLine($"  → {hop}");
+                await AppendCookieDumpAsync(sb);
                 _log?.Invoke("RuneScape session cookie not found.");
             }
         }
@@ -485,6 +459,54 @@ public partial class AuthWindow : Window
 
         CookieDebugLog = sb.ToString();
         _log?.Invoke(CookieDebugLog);
+    }
+
+    // Polls the WebView2 cookie store until the RS session cookie appears or the timeout elapses.
+    // Returns as soon as the cookie is found, so a fast SSO completes near-instantly.
+    private async Task<CoreWebView2Cookie?> PollForRuneScapeSessionCookieAsync(TimeSpan timeout)
+    {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var match = await GetRuneScapeSessionCookieAsync();
+            if (match != null)
+            {
+                return match;
+            }
+
+            if (stopwatch.Elapsed >= timeout)
+            {
+                return null;
+            }
+
+            await Task.Delay(CookiePollInterval);
+        }
+    }
+
+    private async Task<CoreWebView2Cookie?> GetRuneScapeSessionCookieAsync()
+    {
+        var cookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync("https://account.runescape.com");
+        return FindCookie(cookies, RuneScapeSessionCookieName);
+    }
+
+    private async Task AppendCookieDumpAsync(System.Text.StringBuilder sb)
+    {
+        string[] probeUrls =
+        {
+            "https://account.runescape.com",
+            "https://secure.runescape.com",
+            "https://runescape.com",
+            "https://account.jagex.com",
+        };
+
+        sb.AppendLine("--- Cookie state ---");
+        foreach (var url in probeUrls)
+        {
+            var cookies = await Browser.CoreWebView2.CookieManager.GetCookiesAsync(url);
+            sb.AppendLine($"[{url}] ({cookies.Count} cookie(s))");
+            foreach (var c in cookies)
+                sb.AppendLine($"  {c.Name}={TruncateValue(c.Value)}  domain={c.Domain}  path={c.Path}  httpOnly={c.IsHttpOnly}  secure={c.IsSecure}");
+        }
     }
 
     private static string TruncateValue(string value)
